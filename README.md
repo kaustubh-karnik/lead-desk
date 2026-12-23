@@ -59,6 +59,7 @@ server/
   seed.js             sample data
   lib/access.js       who can see which leads
   lib/digest.js       daily lead summary
+  lib/ist.js          India (IST) date helpers
   lib/mailer.js       email sending
   migrations/         SQL migrations, applied in name order
 web/src/              React app
