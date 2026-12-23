@@ -1,21 +1,20 @@
-let userId = Number(localStorage.getItem('lead-desk-user')) || 1;
+let signedOut = () => {};
 
-export function setUser(id) {
-  userId = id;
-  localStorage.setItem('lead-desk-user', String(id));
+// Registers what to do when the server says there is no valid session.
+export function onSignedOut(callback) {
+  signedOut = callback;
 }
 
-export function getUser() {
-  return userId;
-}
-
+// The browser stores the session cookie and sends it with every call.
 export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(`/api${path}`, {
     method,
-    headers: { 'content-type': 'application/json', 'x-user-id': String(userId) },
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) signedOut();
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }

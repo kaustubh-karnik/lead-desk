@@ -3,17 +3,37 @@ import { createMailer } from './lib/mailer.js';
 import { leadScope } from './lib/access.js';
 import { runDigest } from './lib/digest.js';
 import { istDayStart } from './lib/ist.js';
+import { verifyPassword } from './lib/password.js';
+import { hasSecret } from './lib/secret.js';
+import {
+  SESSION_COOKIE,
+  cookieLifetime,
+  cookieOptions,
+  createToken,
+  readSessionCookie,
+  resolveSessionSecret,
+  verifyToken,
+} from './lib/session.js';
 
 const TEAMS = ['sales', 'accounts'];
 
-export function createApp({ db, mailer = createMailer(db), clock = () => new Date() } = {}) {
+export function createApp({
+  db,
+  mailer = createMailer(db),
+  clock = () => new Date(),
+  digestSecret = process.env.DIGEST_SECRET,
+  sessionSecret = process.env.SESSION_SECRET,
+} = {}) {
+  const tokenSecret = resolveSessionSecret(sessionSecret);
   const app = express();
   app.use(express.json());
 
+  // The signed token proves who is asking. Role and team are then read fresh from the
+  // database, so removing or demoting someone takes effect at once, not when the token expires.
   function currentUser(req) {
-    const id = Number(req.get('x-user-id'));
-    if (!id) return null;
-    return db.prepare('SELECT * FROM users WHERE id = ?').get(id) ?? null;
+    const claims = verifyToken(readSessionCookie(req), tokenSecret, clock());
+    if (!claims) return null;
+    return db.prepare('SELECT id, name, role, team FROM users WHERE id = ?').get(claims.id) ?? null;
   }
 
   function requireUser(req, res, next) {
@@ -31,7 +51,28 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
 
-  app.get('/api/users', (req, res) => {
+  app.post('/api/login', async (req, res) => {
+    const { email, password } = req.body ?? {};
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+      return res.status(400).json({ error: 'Email and password are required' });
+    }
+    const user = db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(email.trim());
+    if (!(await verifyPassword(password, user?.password_hash))) {
+      return res.status(401).json({ error: 'Wrong email or password' });
+    }
+    const { id, name, role, team } = user;
+    res.cookie(SESSION_COOKIE, createToken(user, tokenSecret, clock()), { ...cookieOptions(req), ...cookieLifetime });
+    res.json({ id, name, role, team });
+  });
+
+  app.post('/api/logout', (req, res) => {
+    res.clearCookie(SESSION_COOKIE, cookieOptions(req));
+    res.json({ ok: true });
+  });
+
+  app.get('/api/me', requireUser, (req, res) => res.json(req.user));
+
+  app.get('/api/users', requireUser, (req, res) => {
     res.json(db.prepare('SELECT id, name, role, team FROM users ORDER BY id').all());
   });
 
@@ -73,7 +114,7 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
-  app.get('/api/stats', (req, res) => {
+  app.get('/api/stats', requireUser, (req, res) => {
     // Counted from the database because each copy of the API has its own memory.
     const { count } = db
       .prepare('SELECT COUNT(*) AS count FROM leads WHERE created_at >= ?')
@@ -126,9 +167,18 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
-  // Called by the scheduler every morning at 9:00 AM IST.
+  // Called by the scheduler every morning at 9:00 AM IST, with the shared secret.
   app.post('/api/internal/digest', async (req, res) => {
+    if (!digestSecret) console.error('Digest refused: DIGEST_SECRET is not set');
+    if (!hasSecret(req, digestSecret)) return res.status(401).json({ error: 'Not authorised' });
     res.json(await runDigest(db, mailer, clock()));
+  });
+
+  // The dashboard button. Admins only, because the summary covers both teams.
+  app.post('/api/digest', requireUser, async (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only admins can send the summary' });
+    const { date, count } = await runDigest(db, mailer, clock());
+    res.json({ date, count });
   });
 
   return app;

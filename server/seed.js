@@ -1,4 +1,8 @@
 import { openDb, migrate } from './db.js';
+import { hashPassword } from './lib/password.js';
+
+// Every sample user has this password. For local development only.
+const SAMPLE_PASSWORD = 'lead-desk-sample';
 
 const db = openDb(process.env.DB_PATH || 'data/lead-desk.db');
 migrate(db);
@@ -15,8 +19,8 @@ const users = [
   [4, 'Kabir Singh', 'kabir@leaddesk.example', 'member', 'sales'],
   [5, 'Neha Iyer', 'neha@leaddesk.example', 'member', 'accounts'],
 ];
-const insertUser = db.prepare('INSERT INTO users (id, name, email, role, team) VALUES (?, ?, ?, ?, ?)');
-for (const u of users) insertUser.run(...u);
+const insertUser = db.prepare('INSERT INTO users (id, name, email, role, team, password_hash) VALUES (?, ?, ?, ?, ?, ?)');
+for (const u of users) insertUser.run(...u, await hashPassword(SAMPLE_PASSWORD));
 
 const firstNames = ['Aarav', 'Diya', 'Ishaan', 'Kavya', 'Rohan', 'Sara', 'Vikram', 'Zoya', 'Arjun', 'Anika'];
 const lastNames = ['Kapoor', 'Nair', 'Joshi', 'Desai', 'Bose', 'Reddy', 'Malhotra', 'Pillai'];
